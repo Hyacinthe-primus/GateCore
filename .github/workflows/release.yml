@@ -3,6 +3,15 @@ name: release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to build (for example v2.1.0)
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ github.event.inputs.release_tag || github.ref_name }}
 
 permissions:
   contents: read
@@ -13,8 +22,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.release_tag || github.ref_name }}
       - run: |
-          tag="${GITHUB_REF_NAME#v}"
+          tag="${RELEASE_TAG#v}"
           crate="$(grep -m1 '^version' gatecore-cli/Cargo.toml | cut -d'"' -f2)"
           if [ "$tag" != "$crate" ]; then
             echo "Tag v$tag does not match gatecore-cli/Cargo.toml version $crate" >&2
@@ -35,6 +46,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.release_tag || github.ref_name }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -54,7 +67,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $version = "${{ github.ref_name }}".TrimStart("v")
+          $version = $env:RELEASE_TAG.TrimStart("v")
           $name = "gatecore-cli-$version-${{ matrix.target }}"
           New-Item -ItemType Directory -Path "dist/$name" | Out-Null
           Copy-Item "gatecore-cli/target/${{ matrix.target }}/release/gatecore-cli.exe" "dist/$name/"
@@ -67,7 +80,7 @@ jobs:
       - name: Package (Linux, macOS)
         if: runner.os != 'Windows'
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${RELEASE_TAG#v}"
           name="gatecore-cli-${version}-${{ matrix.target }}"
           mkdir -p "dist/$name"
           cp "gatecore-cli/target/${{ matrix.target }}/release/gatecore-cli" README.md LICENSE.md "dist/$name/"
@@ -96,8 +109,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --title "GateCore $GITHUB_REF_NAME" --generate-notes
+            gh release create "$RELEASE_TAG" dist/* --title "GateCore $RELEASE_TAG" --generate-notes
           fi
