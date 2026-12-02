@@ -108,6 +108,16 @@ fn dst_offset_arg(s: &str) -> Result<i64, String> {
 }
 
 #[derive(Clone, Debug, Subcommand)]
+pub enum MaintenanceAction {
+    /// Suspend RFID polling and access control until explicitly disabled
+    Enable,
+    /// Restore normal access control and reinitialize the PN532
+    Disable,
+    /// Show the current operating mode
+    Status,
+}
+
+#[derive(Clone, Debug, Subcommand)]
 pub enum Command {
     /// Show all registered users
     #[command(visible_alias = "ls")]
@@ -169,6 +179,12 @@ pub enum Command {
 
     /// Show Wi-Fi state (connected? SSID? IP? signal?)
     Netstatus,
+
+    /// Suspend or resume access control for maintenance (persists across reboot)
+    Maintenance {
+        #[command(subcommand)]
+        action: MaintenanceAction,
+    },
 
     /// Show the device's current local time (after NTP sync)
     NtpTime,
@@ -285,6 +301,7 @@ impl Command {
             Command::Rename { .. } => "rename",
             Command::Status => "status",
             Command::Netstatus => "netstatus",
+            Command::Maintenance { .. } => "maintenance",
             Command::NtpTime => "ntp-time",
             Command::NtpSync => "ntp-sync",
             Command::Scan { .. } => "scan",
@@ -335,6 +352,7 @@ mod tests {
             let args: Vec<&str> = match name {
                 "find" => vec![name, "--uid", "04AABBCC"],
                 "tag-renew" => vec![name, "1"],
+                "maintenance" => vec![name, "status"],
                 "timezone" => vec![name, "--offset", "0"],
                 "import" | "export" | "sync" => vec![name, "x.json"],
                 "convert" => vec![name, "a.json", "b.bin"],
@@ -354,6 +372,10 @@ mod tests {
         assert!(ShellLine::try_parse_from(["timezone", "--offset", "-18000"]).is_ok());
         assert!(ShellLine::try_parse_from(["timezone", "--offset", "99999"]).is_err());
         assert!(ShellLine::try_parse_from(["tag-renew", "5", "--quota", "0"]).is_err());
+        assert!(ShellLine::try_parse_from(["maintenance"]).is_err());
+        assert!(ShellLine::try_parse_from(["maintenance", "enable"]).is_ok());
+        assert!(ShellLine::try_parse_from(["maintenance", "disable"]).is_ok());
+        assert!(ShellLine::try_parse_from(["maintenance", "status"]).is_ok());
         assert!(ShellLine::try_parse_from(["ls"]).is_ok());
         assert!(ShellLine::try_parse_from(["rm", "--uid", "04AABBCC"]).is_ok());
         let c = ShellLine::try_parse_from(["import", "f.csv", "--dry-run"]).unwrap().command;

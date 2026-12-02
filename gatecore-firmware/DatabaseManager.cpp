@@ -842,7 +842,7 @@ bool DatabaseManager::isValidName(const String& name) {
   bool sawNonSpace = false;
   for (size_t i = 0; i < name.length(); i++) {
     unsigned char c = (unsigned char)name[i];
-    // Reject control chars (garble LCD). '"' and '\' are allowed,
+    // Reject control chars (garble the display). '"' and '\' are allowed,
     // escaped by jsonEscape() at write sites.
     if (c < 0x20) return false;
     if (!isspace(c)) sawNonSpace = true;

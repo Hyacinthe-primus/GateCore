@@ -41,7 +41,7 @@ const META: &[(&str, &str)] = &[
 
 const GROUPS: &[(&str, &[&str])] = &[
     ("Database", &["list", "find", "add", "remove", "rename", "import", "export", "sync"]),
-    ("Device", &["status", "netstatus", "scan", "tag-renew", "configure"]),
+    ("Device", &["status", "netstatus", "maintenance", "scan", "tag-renew", "configure"]),
     ("Time", &["ntp-time", "ntp-sync", "timezone"]),
     ("Offline", &["convert", "list-ports"]),
     ("Shell", &["connect", "disconnect", "reconnect", "help", "history", "version", "clear", "exit"]),

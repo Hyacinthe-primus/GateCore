@@ -15,6 +15,7 @@ public:
 
   void playGranted();      // pleasant ascending sequence, ~1.5s total
   void playDenied();       // descending/error sequence, ~1.5s total
+  void stop();
 
 private:
   struct Note {

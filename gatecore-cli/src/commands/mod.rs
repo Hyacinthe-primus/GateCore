@@ -12,7 +12,7 @@ mod scan;
 mod sync;
 mod users;
 
-use crate::cli::Command;
+use crate::cli::{Command, MaintenanceAction};
 use crate::error::{Error, Result};
 use crate::serial::{find_esp32_ports, list_ports, Device};
 use crate::ui;
@@ -101,6 +101,11 @@ pub fn run(cmd: &Command, ctx: &mut Ctx<'_>) -> Result<()> {
         Command::Rename { uid, name } => users::rename(ctx, uid.clone(), name.clone()),
         Command::Status => device::status(ctx),
         Command::Netstatus => device::netstatus(ctx),
+        Command::Maintenance { action } => match action {
+            MaintenanceAction::Enable => device::maintenance_enable(ctx),
+            MaintenanceAction::Disable => device::maintenance_disable(ctx),
+            MaintenanceAction::Status => device::maintenance_status(ctx),
+        },
         Command::NtpTime => device::ntp_time(ctx),
         Command::NtpSync => device::ntp_sync(ctx),
         Command::Configure { ssid, password } => device::configure_wifi(ctx, ssid.clone(), password.clone()),

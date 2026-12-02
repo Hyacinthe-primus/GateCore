@@ -63,6 +63,9 @@ pub enum Request {
     ExitScanMode,
     EnterRenewalMode { valid_days: f64 },
     ExitRenewalMode,
+    MaintenanceEnable,
+    MaintenanceDisable,
+    MaintenanceStatus,
     ConfigureWifi { ssid: String, password: String },
     ConfigureTimezone { gmt_offset_sec: i64, daylight_offset_sec: i64 },
     GetTime,
@@ -97,6 +100,9 @@ impl Request {
             Request::ExitScanMode => "exit_scan_mode",
             Request::EnterRenewalMode { .. } => "enter_renewal_mode",
             Request::ExitRenewalMode => "exit_renewal_mode",
+            Request::MaintenanceEnable => "maintenance_enable",
+            Request::MaintenanceDisable => "maintenance_disable",
+            Request::MaintenanceStatus => "maintenance_status",
             Request::ConfigureWifi { .. } => "configure_wifi",
             Request::ConfigureTimezone { .. } => "configure_timezone",
             Request::GetTime => "get_time",
@@ -251,6 +257,22 @@ pub struct DeviceStatus {
     pub firmware_version: Option<String>,
     #[serde(default)]
     pub protocol_version: Option<String>,
+    #[serde(default)]
+    pub operating_mode: Option<String>,
+    #[serde(default)]
+    pub maintenance: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MaintenanceStatus {
+    #[serde(default)]
+    pub maintenance: bool,
+    #[serde(default)]
+    pub operating_mode: String,
+    #[serde(default)]
+    pub reader_ready: bool,
+    #[serde(default)]
+    pub rfid_polling: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -369,6 +391,9 @@ mod tests {
             s(Request::EnterScanMode { continuous: true }),
             "{\"type\":\"enter_scan_mode\",\"continuous\":true}\n"
         );
+        assert_eq!(s(Request::MaintenanceEnable), "{\"type\":\"maintenance_enable\"}\n");
+        assert_eq!(s(Request::MaintenanceDisable), "{\"type\":\"maintenance_disable\"}\n");
+        assert_eq!(s(Request::MaintenanceStatus), "{\"type\":\"maintenance_status\"}\n");
     }
 
     #[test]

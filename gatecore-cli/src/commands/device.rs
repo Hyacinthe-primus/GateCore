@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use super::Ctx;
 use crate::error::{Error, Result};
-use crate::protocol::{DeviceStatus, NetStatus, Request};
+use crate::protocol::{DeviceStatus, MaintenanceStatus, NetStatus, Request};
 use crate::serial::{find_esp32_ports, list_ports, RequestOpts};
 use crate::ui;
 
@@ -22,6 +22,52 @@ pub fn status(ctx: &mut Ctx<'_>) -> Result<()> {
 pub fn netstatus(ctx: &mut Ctx<'_>) -> Result<()> {
     let s: NetStatus = ctx.device()?.request(&Request::NetStatus)?.require_ok()?.parse()?;
     ui::print_net_status(&s);
+    Ok(())
+}
+
+pub fn maintenance_enable(ctx: &mut Ctx<'_>) -> Result<()> {
+    // NVS commit is quick; allow for an NTP resync already in progress.
+    let r = ctx
+        .device()?
+        .request_with(&Request::MaintenanceEnable, RequestOpts::timeout(Duration::from_secs(15)))?
+        .require_ok()?;
+    let s: MaintenanceStatus = r.parse()?;
+    if !s.maintenance {
+        return Err(Error::Device("device did not enter maintenance mode".into()));
+    }
+    ui::success("Maintenance mode enabled and persisted. RFID polling and access control are suspended.");
+    if !s.reader_ready {
+        ui::warning("PN532 is not responding; check the reader before disabling maintenance.");
+    }
+    Ok(())
+}
+
+pub fn maintenance_disable(ctx: &mut Ctx<'_>) -> Result<()> {
+    // rfid_.begin() re-probes the PN532; allow for a missing/slow reader.
+    let r = ctx
+        .device()?
+        .request_with(&Request::MaintenanceDisable, RequestOpts::timeout(Duration::from_secs(15)))?
+        .require_ok()?;
+    let s: MaintenanceStatus = r.parse()?;
+    if s.maintenance {
+        return Err(Error::Device("device stayed in maintenance mode".into()));
+    }
+    ui::success("Maintenance mode disabled and persisted.");
+    if s.reader_ready {
+        ui::info("Remove any badge from the reader; the next presentation is accepted after the antenna is clear.");
+    } else {
+        ui::warning("PN532 did not reinitialize; access control will not work until it responds.");
+    }
+    Ok(())
+}
+
+pub fn maintenance_status(ctx: &mut Ctx<'_>) -> Result<()> {
+    let s: MaintenanceStatus = ctx
+        .device()?
+        .request_with(&Request::MaintenanceStatus, RequestOpts::timeout(Duration::from_secs(5)))?
+        .require_ok()?
+        .parse()?;
+    ui::print_maintenance_status(&s);
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 #pragma once
 /*
  * DatabaseManager.h
- * Owns users.bin on LittleFS. Persistence + lookups only (no RFID, no LCD).
+ * Owns users.bin on LittleFS. Persistence + lookups only (no RFID, no display).
  * Legacy users.json is auto-converted on first boot, kept as .bak.
  * Admin badges: empty registered + validDays -1.
  */

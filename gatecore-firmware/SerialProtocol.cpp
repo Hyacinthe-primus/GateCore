@@ -130,12 +130,14 @@ void SerialProtocol::sendNtpSyncResult(bool synced, const String& message) {
   Serial.println();
 }
 
-void SerialProtocol::sendStatus(DatabaseManager& db) {
+void SerialProtocol::sendStatus(DatabaseManager& db, bool maintenance) {
   DynamicJsonDocument doc(640);
   doc["status"] = "ok";
   doc["type"] = "status";
   doc["firmware_version"] = kFirmwareVersion;
   doc["protocol_version"] = kProtocolVersion;
+  doc["operating_mode"] = maintenance ? "MAINTENANCE" : "NORMAL";
+  doc["maintenance"] = maintenance;
   doc["db_path"] = db.dbPath();
   size_t total = db.fsTotalBytes();
   size_t used = db.fsUsedBytes();
@@ -145,6 +147,32 @@ void SerialProtocol::sendStatus(DatabaseManager& db) {
   doc["user_count"] = db.userCount();
   // db_crc32: see DatabaseManager::computeCrc32().
   doc["db_crc32"] = db.computeCrc32();
+  serializeJson(doc, Serial);
+  Serial.println();
+}
+
+void SerialProtocol::sendMaintenanceStatus(bool maintenance, bool readerReady,
+                                           bool rfidPolling) {
+  DynamicJsonDocument doc(384);
+  doc["status"] = "ok";
+  doc["type"] = "maintenance_status";
+  doc["operating_mode"] = maintenance ? "MAINTENANCE" : "NORMAL";
+  doc["maintenance"] = maintenance;
+  doc["reader_ready"] = readerReady;
+  doc["rfid_polling"] = rfidPolling;
+  serializeJson(doc, Serial);
+  Serial.println();
+}
+
+void SerialProtocol::sendMaintenanceResult(bool maintenance, bool readerReady,
+                                           const String& message) {
+  DynamicJsonDocument doc(384);
+  doc["status"] = "ok";
+  doc["type"] = "maintenance_result";
+  doc["operating_mode"] = maintenance ? "MAINTENANCE" : "NORMAL";
+  doc["maintenance"] = maintenance;
+  doc["reader_ready"] = readerReady;
+  doc["message"] = message;
   serializeJson(doc, Serial);
   Serial.println();
 }

@@ -7,6 +7,12 @@ bool RFIDManager::begin() {
   // still set to I2C or HSU, getFirmwareVersion() below will return 0.
   SPI.begin(PN532_SCK, PN532_MISO, PN532_MOSI, PN532_SS);
 
+  lastUid_ = "";
+  lastDetectMs_ = 0;
+  holdActive_ = false;
+  holdUntilMs_ = 0;
+  requireClearBeforeNextUid_ = false;
+
   nfc_.begin();
 
   uint32_t versiondata = nfc_.getFirmwareVersion();
@@ -33,8 +39,25 @@ String RFIDManager::uidBytesToHex_(const uint8_t* uid, uint8_t len) {
   return out;
 }
 
+void RFIDManager::holdOff(uint32_t durationMs) {
+  if (durationMs == 0) {
+    holdActive_ = false;
+    return;
+  }
+  holdUntilMs_ = millis() + durationMs;
+  holdActive_ = true;
+}
+
+void RFIDManager::requireCardRemoval() {
+  requireClearBeforeNextUid_ = true;
+}
+
 bool RFIDManager::poll(String& uidOut) {
   if (!ready_) return false;
+  if (holdActive_) {
+    if ((int32_t)(millis() - holdUntilMs_) < 0) return false;
+    holdActive_ = false;
+  }
 
   // 10 bytes covers triple-size ISO14443A UIDs. Adafruit_PN532 copies the
   // chip-reported length without bounds-checking.
@@ -43,7 +66,14 @@ bool RFIDManager::poll(String& uidOut) {
 
   bool found = nfc_.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &uidLength,
                                          RFID_POLL_TIMEOUT_MS);
-  if (!found || uidLength == 0 || uidLength > sizeof(uid)) return false;
+  if (!found) {
+    // A clean poll proves the antenna is clear. Only then may the next card
+    // be treated as a new presentation after maintenance.
+    requireClearBeforeNextUid_ = false;
+    return false;
+  }
+  if (uidLength == 0 || uidLength > sizeof(uid)) return false;
+  if (requireClearBeforeNextUid_) return false;
 
   String hex = uidBytesToHex_(uid, uidLength);
   uint32_t now = millis();

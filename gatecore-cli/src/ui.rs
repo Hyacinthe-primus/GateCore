@@ -13,7 +13,7 @@ use comfy_table::{Attribute, Cell, Color, ContentArrangement, Table};
 use indicatif::{ProgressBar, ProgressStyle};
 
 use crate::database::UserEntry;
-use crate::protocol::{DeviceStatus, NetStatus};
+use crate::protocol::{DeviceStatus, MaintenanceStatus, NetStatus};
 use crate::serial::PortInfo;
 use crate::sync_stats::SyncStats;
 
@@ -105,6 +105,14 @@ pub fn print_users(users: &[UserEntry], title: &str) {
 pub fn print_status(s: &DeviceStatus) {
     let used_pct = if s.fs_total_bytes > 0 { s.fs_used_bytes as f64 / s.fs_total_bytes as f64 * 100.0 } else { 0.0 };
     let mut t = new_table(&["Field", "Value"]);
+    if let Some(mode) = &s.operating_mode {
+        let value = if mode == "MAINTENANCE" {
+            Cell::new(mode).fg(Color::Yellow)
+        } else {
+            Cell::new(mode).fg(Color::Green)
+        };
+        t.add_row(vec![Cell::new("Operating mode").fg(Color::Cyan), value]);
+    }
     t.add_row(vec![Cell::new("Database file").fg(Color::Cyan), Cell::new(&s.db_path)]);
     t.add_row(vec![Cell::new("Registered users").fg(Color::Cyan), Cell::new(s.user_count)]);
     t.add_row(vec![
@@ -166,6 +174,43 @@ pub fn print_net_status(s: &NetStatus) {
         if s.time_synced { Cell::new("Synced").fg(Color::Green) } else { Cell::new("Not synced").fg(Color::Red) },
     ]);
     println!("{}", "Network Status".bold());
+    println!("{t}");
+}
+
+pub fn print_maintenance_status(s: &MaintenanceStatus) {
+    let mut t = new_table(&["Field", "Value"]);
+    let mode_text = if s.operating_mode.is_empty() {
+        if s.maintenance { "MAINTENANCE" } else { "NORMAL" }
+    } else {
+        s.operating_mode.as_str()
+    };
+    let mode = if s.maintenance {
+        Cell::new(mode_text).fg(Color::Yellow)
+    } else {
+        Cell::new(mode_text).fg(Color::Green)
+    };
+    t.add_row(vec![Cell::new("Operating mode").fg(Color::Cyan), mode]);
+    t.add_row(vec![
+        Cell::new("RFID polling").fg(Color::Cyan),
+        if s.rfid_polling {
+            Cell::new("Active").fg(Color::Green)
+        } else {
+            Cell::new("Suspended").fg(Color::Yellow)
+        },
+    ]);
+    t.add_row(vec![
+        Cell::new("PN532").fg(Color::Cyan),
+        if s.reader_ready {
+            Cell::new("Ready").fg(Color::Green)
+        } else {
+            Cell::new("Fault").fg(Color::Red)
+        },
+    ]);
+    t.add_row(vec![
+        Cell::new("Persistence").fg(Color::Cyan),
+        Cell::new("NVS (survives reboot)"),
+    ]);
+    println!("{}", "Maintenance Status".bold());
     println!("{t}");
 }
 

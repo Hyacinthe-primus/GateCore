@@ -26,7 +26,7 @@ param(
 $Esp32IndexUrl = "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
 $Fqbn = "esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=custom"
 $MonitorFqbn = "esp32:esp32:esp32s3"
-$Libs = @("Adafruit PN532", "LiquidCrystal I2C", "ArduinoJson@7.2.1")
+$Libs = @("Adafruit PN532", "LovyanGFX@1.2.26", "ArduinoJson@7.2.1")
 
 $ScriptDir = $PSScriptRoot
 if (-not $ScriptDir) {

@@ -7,7 +7,7 @@ set -u
 ESP32_INDEX_URL="https://espressif.github.io/arduino-esp32/package_esp32_index.json"
 FQBN="esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,PartitionScheme=custom"
 MONITOR_FQBN="esp32:esp32:esp32s3"
-LIBS=("Adafruit PN532" "LiquidCrystal I2C" "ArduinoJson@7.2.1")
+LIBS=("Adafruit PN532" "LovyanGFX@1.2.26" "ArduinoJson@7.2.1")
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 port=""

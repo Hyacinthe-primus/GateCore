@@ -2,7 +2,7 @@
  * gatecore-firmware.ino
  *
  * ESP32-S3 standalone access controller.
- * PN532 (hardware SPI) + 16x2 I2C LCD + LittleFS user database.
+ * PN532 (hardware SPI) + ST7789 320x240 TFT with touch + LittleFS database.
  * Serial link to the host CLI for admin operations; the controller runs
  * standalone with no PC attached.
  *

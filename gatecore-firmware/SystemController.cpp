@@ -6,11 +6,33 @@
 #include <time.h>
 #include <esp_heap_caps.h>
 #include <esp_task_wdt.h>
+#include <Preferences.h>
 #include <vector>
 #include <utility>
 #include <algorithm>
 
 namespace {
+  // Maintenance is an operating mode, not a screen state: it must survive a
+  // reboot and it must be checked before RFID polling and access decisions.
+  constexpr const char* kSystemPrefsNamespace = "gatecore";
+  constexpr const char* kMaintenanceKey = "maint";
+
+  bool loadMaintenanceFlag() {
+    Preferences prefs;
+    if (!prefs.begin(kSystemPrefsNamespace, true)) return false;
+    const bool enabled = prefs.getBool(kMaintenanceKey, false);
+    prefs.end();
+    return enabled;
+  }
+
+  bool saveMaintenanceFlag(bool enabled) {
+    Preferences prefs;
+    if (!prefs.begin(kSystemPrefsNamespace, false)) return false;
+    const bool ok = prefs.putBool(kMaintenanceKey, enabled) == 1;
+    prefs.end();
+    return ok;
+  }
+
   // Format local time in the exact shape the CLI displays (YYYY-MM-DD HH:MM:SS).
   String formatLocalTime(time_t epoch) {
     struct tm* t = localtime(&epoch);
@@ -43,6 +65,48 @@ namespace {
   }
 }
 
+DisplayManager::HomeStatus SystemController::homeStatus_() const {
+  DisplayManager::HomeStatus status;
+  status.dbReady = dbReady_;
+  status.readerReady = readerReady_;
+  status.wifi = network_.isWifiConnected();
+  status.ntp = network_.isTimeSynced();
+  status.serial = (bool)Serial;
+  status.users = (uint32_t)db_.userCount();
+  return status;
+}
+
+DisplayManager::InfoData SystemController::buildInfo_() const {
+  DisplayManager::InfoData info;
+  info.firmware = SerialProtocol::kFirmwareVersion;
+  info.protocol = SerialProtocol::kProtocolVersion;
+  info.build = String(__DATE__) + " " + String(__TIME__);
+  info.platform = "ESP32-S3";
+  info.uptimeSec = millis() / 1000UL;
+
+  info.dbReady = dbReady_;
+  info.readerReady = readerReady_;
+  info.users = (uint32_t)db_.userCount();
+  info.dbPath = db_.dbPath();
+  info.fsTotal = (uint32_t)db_.fsTotalBytes();
+  info.fsUsed = (uint32_t)db_.fsUsedBytes();
+
+  info.wifi = network_.isWifiConnected();
+  info.ntp = network_.isTimeSynced();
+  info.ssid = network_.currentSsid();
+  info.ip = network_.currentIp();
+  info.rssi = network_.currentRssi();
+  if (info.ntp) {
+    info.timeText = formatLocalTime(network_.nowUtc());
+  }
+
+  info.heapFree = (uint32_t)ESP.getFreeHeap();
+  info.heapMin = (uint32_t)ESP.getMinFreeHeap();
+  info.psramTotal = (uint32_t)ESP.getPsramSize();
+  info.psramFree = (uint32_t)ESP.getFreePsram();
+  return info;
+}
+
 void SystemController::begin() {
   // Sized from kLineBufCapacity so the two can't drift apart.
   Serial.setRxBufferSize(SerialProtocol::kLineBufCapacity);
@@ -50,41 +114,88 @@ void SystemController::begin() {
   uint32_t waitStart = millis();
   while (!Serial && (millis() - waitStart) < 3000) { /* wait briefly for native USB CDC */ }
 
+  operatingMode_ = loadMaintenanceFlag() ? OperatingMode::MAINTENANCE
+                                         : OperatingMode::NORMAL;
+  Serial.print(F("[boot] operating mode: "));
+  Serial.println(maintenanceActive_() ? F("MAINTENANCE") : F("NORMAL"));
+  Serial.flush();
+
   Serial.println(F("[boot] display_.begin() ...")); Serial.flush();
   display_.begin();
   Serial.println(F("[boot] display_.begin() OK")); Serial.flush();
 
+  led_.begin();
+  led_.showBoot();
+
   enterState_(SystemState::BOOT);
   display_.showBoot();
 
+  display_.showBootStage(15, "Opening storage...");
   Serial.println(F("[boot] db_.begin() ...")); Serial.flush();
-  if (!db_.begin()) {
-    display_.showError("DB INIT FAIL");
-  }
-  Serial.println(F("[boot] db_.begin() OK")); Serial.flush();
+  bool dbOk = db_.begin();
+  dbReady_ = dbOk;
+  display_.setBootStatus(DisplayManager::BootItem::Storage,
+                         dbOk ? DisplayManager::Tone::Good
+                              : DisplayManager::Tone::Error);
+  display_.showBootStage(35, dbOk ? "Storage ready" : "DB INIT FAIL",
+                         dbOk ? DisplayManager::Tone::Good
+                              : DisplayManager::Tone::Error);
+  Serial.println(dbOk ? F("[boot] db_.begin() OK")
+                      : F("[boot] db_.begin() FAILED"));
+  Serial.flush();
 
+  display_.showBootStage(50, "Probing PN532...");
   Serial.println(F("[boot] rfid_.begin() ...")); Serial.flush();
   bool rfidOk = rfid_.begin();
-  if (!rfidOk) {
-    display_.showError("PN532 NOT FOUND");
-  }
-  Serial.println(F("[boot] rfid_.begin() OK")); Serial.flush();
+  readerReady_ = rfidOk;
+  display_.setBootStatus(DisplayManager::BootItem::Reader,
+                         rfidOk ? DisplayManager::Tone::Good
+                                : DisplayManager::Tone::Error);
+  display_.showBootStage(65, rfidOk ? "PN532 ready" : "PN532 not found",
+                         rfidOk ? DisplayManager::Tone::Good
+                                : DisplayManager::Tone::Error);
+  Serial.println(rfidOk ? F("[boot] rfid_.begin() OK")
+                        : F("[boot] rfid_.begin() FAILED"));
+  Serial.flush();
 
   Serial.println(F("[boot] buzzer_.begin() ...")); Serial.flush();
   buzzer_.begin();
   Serial.println(F("[boot] buzzer_.begin() OK")); Serial.flush();
 
   // Blocking but bounded. No credentials = badges fail-safe as expired.
+  display_.showBootStage(75, "Wi-Fi / NTP...", DisplayManager::Tone::Warning);
   Serial.println(F("[boot] network_.begin() ...")); Serial.flush();
   network_.begin();
   Serial.println(F("[boot] network_.begin() OK")); Serial.flush();
 
+  bool wifiOk = network_.isWifiConnected();
+  bool ntpOk = network_.isTimeSynced();
+  display_.setBootStatus(DisplayManager::BootItem::Network,
+                         (wifiOk && ntpOk) ? DisplayManager::Tone::Good
+                                          : DisplayManager::Tone::Warning);
+  display_.showBootStage(75,
+                         wifiOk ? (ntpOk ? "Wi-Fi / NTP ready" : "Wi-Fi ready / NTP pending")
+                                : "Wi-Fi offline",
+                         (wifiOk && ntpOk) ? DisplayManager::Tone::Good
+                                          : DisplayManager::Tone::Warning);
+
+  display_.showBootStage(90, "Opening serial...");
   Serial.println(F("[boot] serial_.begin() ...")); Serial.flush();
   serial_.begin([this](JsonDocument& doc) {
     lastSerialActivityMs_ = millis();
     handleSerialMessage_(doc);
     lastSerialActivityMs_ = millis();  // long handlers (import_bin) count as activity
   });
+  display_.setBootStatus(DisplayManager::BootItem::Serial,
+                         DisplayManager::Tone::Good);
+  bootReady_ = dbReady_ && readerReady_;
+  if (maintenanceActive_()) {
+    display_.showBootStage(100, "Maintenance mode", DisplayManager::Tone::Warning);
+  } else {
+    display_.showBootStage(100, bootReady_ ? "Ready" : "Needs attention",
+                           bootReady_ ? DisplayManager::Tone::Good
+                                      : DisplayManager::Tone::Error);
+  }
   Serial.println(F("[boot] serial_.begin() OK")); Serial.flush();
 
   serialWasConnected_ = (bool)Serial;
@@ -93,9 +204,25 @@ void SystemController::begin() {
   if (bootElapsed < BOOT_SCREEN_MIN_MS) {
     delay(BOOT_SCREEN_MIN_MS - bootElapsed);
   }
+  delay(BOOT_READY_HOLD_MS);
 
   enterState_(SystemState::IDLE);
-  display_.showIdle();
+  if (maintenanceActive_()) {
+    buzzer_.stop();
+    showMaintenanceScreen_();
+  } else {
+    display_.showIdle(homeStatus_());
+    if (bootReady_) {
+      led_.showIdle();
+    } else {
+      led_.showAttention();
+    }
+  }
+}
+
+void SystemController::showMaintenanceScreen_() {
+  display_.showMaintenance();
+  led_.showMaintenance();
 }
 
 void SystemController::enterState_(SystemState s) {
@@ -104,15 +231,27 @@ void SystemController::enterState_(SystemState s) {
 }
 
 void SystemController::restoreIdleOrScanScreen_() {
+  if (maintenanceActive_()) {
+    state_ = SystemState::IDLE;
+    showMaintenanceScreen_();
+    return;
+  }
   if (renewalActive_) {
     state_ = SystemState::SCAN_MODE;
     display_.showRenewingTag();
+    led_.showRenewal();
   } else if (scanModeActive_) {
     state_ = SystemState::SCAN_MODE;
     display_.showScanMode();
+    led_.showScan();
   } else {
     state_ = SystemState::IDLE;
-    display_.showIdle();
+    display_.showIdle(homeStatus_());
+    if (bootReady_) {
+      led_.showIdle();
+    } else {
+      led_.showAttention();
+    }
   }
 }
 
@@ -120,25 +259,127 @@ void SystemController::update() {
   // Serviced every tick regardless of state so CLI commands are never
   // dropped while a result screen is showing.
   serial_.poll();
-  handleSerialConnectionChange_();
   buzzer_.update();
+  led_.update();
   network_.update(); // non-blocking; only re-syncs every NTP_RESYNC_INTERVAL_MS
 
   uint32_t now = millis();
 
   // Host vanished mid-import: abort instead of leaving RFID paused forever.
   if (db_.isImportMode() && (now - lastSerialActivityMs_) >= IMPORT_IDLE_TIMEOUT_MS) {
-    abortImport_();  // also restores the idle/scan screen and RFID polling
+    abortImport_();  // restores the appropriate screen; polling stays mode-gated
+  }
+
+  // Maintenance returns before touch handling and the card state machine.
+  // The serial poll above stays active so admin CLI commands and diagnostics
+  // keep working; no rfid_.poll() call can be reached from here.
+  if (maintenanceActive_()) {
+    return;
+  }
+
+  handleSerialConnectionChange_();
+
+  // Info refreshes are deferred to the next loop, so a touch action never
+  // blocks on heap/LittleFS/network reads.
+  if (state_ == SystemState::INFO &&
+      (infoPagePending_ || infoRefreshPending_)) {
+    DisplayManager::InfoPage page =
+        infoPagePending_ ? pendingInfoPage_ : display_.currentInfoPage();
+    display_.showInfo(page, buildInfo_());
+    infoPagePending_ = false;
+    infoRefreshPending_ = false;
+    return;
+  }
+
+  DisplayManager::Action action = display_.touchAction();
+  switch (action) {
+    case DisplayManager::Action::Info:
+      if (state_ == SystemState::IDLE) {
+        pendingInfoPage_ = DisplayManager::InfoPage::Overview;
+        infoPagePending_ = true;
+        enterState_(SystemState::INFO);
+        return;
+      }
+      break;
+
+    case DisplayManager::Action::Home:
+      if (state_ == SystemState::INFO) {
+        infoPagePending_ = false;
+        infoRefreshPending_ = false;
+        enterState_(SystemState::IDLE);
+        display_.showIdle(homeStatus_());
+        if (bootReady_) led_.showIdle(); else led_.showAttention();
+        return;
+      }
+      break;
+
+    case DisplayManager::Action::Previous:
+    case DisplayManager::Action::Next:
+      if (state_ == SystemState::INFO) {
+        int page = (int)display_.currentInfoPage();
+        int count = (int)DisplayManager::InfoPage::Count;
+        page = (action == DisplayManager::Action::Previous)
+                   ? (page + count - 1) % count
+                   : (page + 1) % count;
+        pendingInfoPage_ = (DisplayManager::InfoPage)page;
+        infoPagePending_ = true;
+        return;
+      }
+      break;
+
+    case DisplayManager::Action::Refresh:
+      if (state_ == SystemState::INFO) {
+        infoRefreshPending_ = true;
+        return;
+      }
+      break;
+
+    case DisplayManager::Action::TabOverview:
+    case DisplayManager::Action::TabAccess:
+    case DisplayManager::Action::TabNetwork:
+    case DisplayManager::Action::TabHardware:
+      if (state_ == SystemState::INFO) {
+        if (action == DisplayManager::Action::TabOverview) {
+          pendingInfoPage_ = DisplayManager::InfoPage::Overview;
+        } else if (action == DisplayManager::Action::TabAccess) {
+          pendingInfoPage_ = DisplayManager::InfoPage::Access;
+        } else if (action == DisplayManager::Action::TabNetwork) {
+          pendingInfoPage_ = DisplayManager::InfoPage::Network;
+        } else {
+          pendingInfoPage_ = DisplayManager::InfoPage::Hardware;
+        }
+        infoPagePending_ = true;
+        return;
+      }
+      break;
+
+    case DisplayManager::Action::Dismiss:
+      if (state_ == SystemState::RESULT_DISPLAY && !renewalActive_) {
+        display_.showUid(pendingUid_);
+        enterState_(SystemState::UID_DISPLAY);
+        return;
+      }
+      if (state_ == SystemState::RESULT_DISPLAY ||
+          state_ == SystemState::UID_DISPLAY) {
+        restoreIdleOrScanScreen_();
+        enterState_(state_);
+        return;
+      }
+      break;
+
+    default:
+      break;
   }
 
   switch (state_) {
     case SystemState::BOOT:
+    case SystemState::INFO:
       break;
 
     case SystemState::IDLE:
     case SystemState::SCAN_MODE: {
       String uid;
-      if (rfid_.poll(uid)) {
+      if (!db_.isImportMode() && rfid_.poll(uid)) {
         handleCardDetected_(uid);
       }
       break;
@@ -209,6 +450,10 @@ bool SystemController::isUserExpired_(const UserRecord& user, bool& timeAvailabl
 }
 
 void SystemController::handleCardDetected_(const String& uid) {
+  // Defense in depth: update() never polls in maintenance, but a future
+  // caller must not be able to turn a detection into an access decision.
+  if (maintenanceActive_()) return;
+
   if (scanModeActive_) {
     // Report the UID without checking it against the DB, then fall back.
     serial_.sendUidDetected(uid);
@@ -216,11 +461,13 @@ void SystemController::handleCardDetected_(const String& uid) {
       // Stay armed: a card presented while the host re-arms must not be
       // evaluated as an access attempt (and count toward the lockout).
       display_.showScanMode();
+      led_.showScan();
       return;
     }
     scanModeActive_ = false;
     enterState_(SystemState::IDLE);
-    display_.showIdle();
+    display_.showIdle(homeStatus_());
+    if (bootReady_) led_.showIdle(); else led_.showAttention();
     return;
   }
 
@@ -234,17 +481,20 @@ void SystemController::handleCardDetected_(const String& uid) {
     if (!found) {
       serial_.sendRenewalError(uid, "UID not in database");
       display_.showAccessDenied("Unknown");
+      led_.showDenied();
       buzzer_.playDenied();
     } else if (user.isAdmin()) {
       // Renewing would turn a never-expiring admin badge into an expiring one.
       serial_.sendRenewalError(uid, "Admin badge never expires -- not renewed");
       display_.showError("ADMIN: SKIPPED");
+      led_.showDenied();
       buzzer_.playDenied();
     } else if (!network_.isTimeSynced() || localtime_r(&now, &tmNow) == nullptr) {
       // An unsynced clock gives nowUtc() == 0; dating the renewal from it
       // would make the badge instantly expired.
       serial_.sendRenewalError(uid, "NTP time not synced -- cannot date the renewal");
       display_.showError("NO TIME SYNC");
+      led_.showDenied();
       buzzer_.playDenied();
     } else {
       // configTime() already applied the GMT/DST offsets to localtime();
@@ -259,10 +509,12 @@ void SystemController::handleCardDetected_(const String& uid) {
         db_.findUser(uid, user);
         serial_.sendRenewalResult(uid, user.name, user.registered, user.validDays);
         display_.showAccessGranted("RENEWED " + String(user.name));
+        led_.showGranted();
         buzzer_.playGranted();
       } else {
         serial_.sendRenewalError(uid, err);
         display_.showError(err);
+        led_.showDenied();
         buzzer_.playDenied();
       }
     }
@@ -284,6 +536,7 @@ void SystemController::handleCardDetected_(const String& uid) {
   if (granted) {
     consecutiveDenials_ = 0;
     display_.showAccessGranted(pendingName_);
+    led_.showGranted();
     buzzer_.playGranted();
     enterState_(SystemState::RESULT_DISPLAY);
     return;
@@ -296,6 +549,7 @@ void SystemController::handleCardDetected_(const String& uid) {
   } else {
     display_.showAccessDenied();
   }
+  led_.showDenied();
   buzzer_.playDenied();
 
   consecutiveDenials_++;
@@ -304,6 +558,7 @@ void SystemController::handleCardDetected_(const String& uid) {
     lockoutLastShownSec_ = -1;
     enterState_(SystemState::LOCKOUT);
     display_.showLockout(LOCKOUT_DURATION_MS / 1000);
+    led_.showLockout();
     return;
   }
   enterState_(SystemState::RESULT_DISPLAY);
@@ -335,7 +590,7 @@ void SystemController::handleSerialMessage_(JsonDocument& doc) {
     String err;
     bool ok;
     if (db_.isImportMode()) {
-      // LCD held by import_begin/import_end -- don't churn per-add.
+      // Display held by import_begin/import_end -- don't churn per-add.
       ok = db_.addUserNoSave(uid, name, registered, validDays, err);
     } else {
       ok = withDbBusyScreen_([&]() {
@@ -758,7 +1013,7 @@ void SystemController::handleSerialMessage_(JsonDocument& doc) {
     bool ok;
     {
       ScopedMicroTimer t(g_syncProfile.saveUs);
-      ok = withDbBusyScreen_([&]() { return db_.save(&st); });
+      ok = withDbBusyScreen_([&]() { return db_.save(&st); }, true);
     }
     g_syncProfile.saveEncodeUs += st.encodeUs;
     g_syncProfile.saveWriteUs += st.writeUs;
@@ -778,7 +1033,128 @@ void SystemController::handleSerialMessage_(JsonDocument& doc) {
   }
 
   if (strcmp(type, "status") == 0) {
-    serial_.sendStatus(db_);
+    serial_.sendStatus(db_, maintenanceActive_());
+    return;
+  }
+
+  if (strcmp(type, "maintenance_status") == 0) {
+    serial_.sendMaintenanceStatus(
+        maintenanceActive_(), readerReady_,
+        !maintenanceActive_() && !db_.isImportMode() && readerReady_);
+    return;
+  }
+
+  // The USB serial link is GateCore's existing administrative boundary.
+  // Card presentation and TFT touch cannot reach these handlers.
+  if (strcmp(type, "maintenance_enable") == 0) {
+    if (maintenanceActive_()) {
+      serial_.sendMaintenanceResult(true, readerReady_, "Maintenance mode is already enabled");
+      return;
+    }
+    if (db_.isImportMode()) {
+      serial_.sendError("Cannot enable maintenance during an import; finish or abort it first");
+      return;
+    }
+    if (!saveMaintenanceFlag(true)) {
+      serial_.sendError("Failed to persist maintenance mode (NVS write failed)");
+      return;
+    }
+
+    operatingMode_ = OperatingMode::MAINTENANCE;
+    scanModeActive_ = false;
+    scanContinuous_ = false;
+    renewalActive_ = false;
+    pendingAccessGranted_ = false;
+    pendingName_ = "";
+    pendingUid_ = "";
+    consecutiveDenials_ = 0;
+    lockoutLastShownSec_ = -1;
+    serialNoticeActive_ = false;
+    infoPagePending_ = false;
+    infoRefreshPending_ = false;
+    buzzer_.stop();
+    enterState_(SystemState::IDLE);
+    showMaintenanceScreen_();
+    serial_.sendMaintenanceResult(true, readerReady_,
+                                   "Maintenance mode enabled; RFID polling suspended");
+    return;
+  }
+
+  if (strcmp(type, "maintenance_disable") == 0) {
+    if (!maintenanceActive_()) {
+      if (db_.isImportMode()) {
+        serial_.sendMaintenanceResult(false, readerReady_,
+                                       "Maintenance mode is already disabled");
+        return;
+      }
+      // Idempotent no-op when healthy. If the previous disable could not
+      // reinitialize the reader, let a repeated disable retry the probe.
+      if (!readerReady_) {
+        const bool readerOk = rfid_.begin();
+        readerReady_ = readerOk;
+        bootReady_ = dbReady_ && readerReady_;
+        if (readerOk) {
+          rfid_.holdOff(CARD_COOLDOWN_MS);
+          rfid_.requireCardRemoval();
+        }
+        scanModeActive_ = false;
+        scanContinuous_ = false;
+        renewalActive_ = false;
+        if (state_ == SystemState::IDLE || state_ == SystemState::SCAN_MODE) {
+          enterState_(SystemState::IDLE);
+          display_.showIdle(homeStatus_());
+          if (bootReady_) led_.showIdle(); else led_.showAttention();
+        }
+        serial_.sendMaintenanceResult(
+            false, readerOk,
+            readerOk ? "Maintenance already disabled; PN532 reinitialized"
+                     : "Maintenance already disabled; PN532 still not responding");
+      } else {
+        serial_.sendMaintenanceResult(false, true, "Maintenance mode is already disabled");
+      }
+      return;
+    }
+    if (db_.isImportMode()) {
+      serial_.sendError("Cannot disable maintenance during an import; finish or abort it first");
+      return;
+    }
+    if (!saveMaintenanceFlag(false)) {
+      serial_.sendError("Failed to persist maintenance mode (NVS write failed)");
+      return;
+    }
+
+    operatingMode_ = OperatingMode::NORMAL;
+
+    // Re-probe the PN532 and reset its target/debounce state. This also
+    // recovers a reader that was disconnected or power-cycled during service.
+    const bool readerOk = rfid_.begin();
+    readerReady_ = readerOk;
+    bootReady_ = dbReady_ && readerReady_;
+    if (readerOk) {
+      rfid_.holdOff(CARD_COOLDOWN_MS);
+      rfid_.requireCardRemoval();
+    }
+
+    scanModeActive_ = false;
+    scanContinuous_ = false;
+    renewalActive_ = false;
+    pendingAccessGranted_ = false;
+    pendingName_ = "";
+    pendingUid_ = "";
+    consecutiveDenials_ = 0;
+    lockoutLastShownSec_ = -1;
+    serialNoticeActive_ = false;
+    serialWasConnected_ = (bool)Serial;
+    infoPagePending_ = false;
+    infoRefreshPending_ = false;
+
+    enterState_(SystemState::IDLE);
+    display_.showIdle(homeStatus_());
+    if (bootReady_) led_.showIdle(); else led_.showAttention();
+    serial_.sendMaintenanceResult(
+        false, readerOk,
+        readerOk ? "Maintenance mode disabled; RFID polling resumed"
+                 : "Maintenance mode disabled, but the PN532 did not respond");
     return;
   }
 
@@ -817,8 +1193,15 @@ void SystemController::handleSerialMessage_(JsonDocument& doc) {
   }
 
   if (strcmp(type, "import_begin") == 0) {
-    state_ = SystemState::DB_BUSY;
-    display_.showDatabaseUpdating();
+    importReturnState_ = state_;
+    importOverlayActive_ =
+        !maintenanceActive_() &&
+        (state_ == SystemState::IDLE || state_ == SystemState::SCAN_MODE);
+    if (importOverlayActive_) {
+      enterState_(SystemState::DB_BUSY);
+      display_.showDatabaseUpdating();
+      led_.showBusy();
+    }
     db_.setImportMode(true);
     network_.setImportActive(true);
     g_importProfile.reset();
@@ -833,38 +1216,74 @@ void SystemController::handleSerialMessage_(JsonDocument& doc) {
   }
 
   if (strcmp(type, "import_end") == 0) {
-    size_t added = 0;
+    const SystemState returnState = importReturnState_;
+    const bool hadOverlay = importOverlayActive_;
+
+    if (hadOverlay) {
+      display_.showSavingDatabase();
+      led_.showBusy();
+    }
+
+    size_t added = db_.userCount();
     size_t errors = 0;
     String err;
-    bool ok = withDbBusyScreen_([&]() {
-      added = db_.userCount();
-      db_.setImportMode(false);
-      network_.setImportActive(false);
-      bool persisted;
-      SaveTiming st;
-      {
-        ScopedMicroTimer t(g_importProfile.saveUs);
-        persisted = db_.save(&st);
+    db_.setImportMode(false);
+    network_.setImportActive(false);
+
+    bool persisted = false;
+    SaveTiming st;
+    {
+      ScopedMicroTimer t(g_importProfile.saveUs);
+      persisted = db_.save(&st);
+    }
+    g_importProfile.saveEncodeUs += st.encodeUs;
+    g_importProfile.saveWriteUs += st.writeUs;
+    g_importProfile.saveVerifyUs += st.verifyUs;
+    g_importProfile.saveFinalizeUs += st.finalizeUs;
+
+    importOverlayActive_ = false;
+    if (maintenanceActive_()) {
+      enterState_(SystemState::IDLE);
+      showMaintenanceScreen_();
+    } else if (hadOverlay) {
+      state_ = returnState;
+      if (returnState == SystemState::SCAN_MODE && renewalActive_) {
+        display_.showRenewingTag();
+        led_.showRenewal();
+      } else if (returnState == SystemState::SCAN_MODE) {
+        display_.showScanMode();
+        led_.showScan();
+      } else {
+        display_.showIdle(homeStatus_());
+        if (bootReady_) led_.showIdle(); else led_.showAttention();
       }
-      g_importProfile.saveEncodeUs += st.encodeUs;
-      g_importProfile.saveWriteUs += st.writeUs;
-      g_importProfile.saveVerifyUs += st.verifyUs;
-      g_importProfile.saveFinalizeUs += st.finalizeUs;
-      if (!persisted) {
-        err = "Failed to persist database";
-        return false;
+    } else if (state_ == SystemState::IDLE) {
+      display_.showIdle(homeStatus_());
+      if (bootReady_) led_.showIdle(); else led_.showAttention();
+    } else if (state_ == SystemState::SCAN_MODE) {
+      if (renewalActive_) {
+        display_.showRenewingTag();
+        led_.showRenewal();
+      } else {
+        display_.showScanMode();
+        led_.showScan();
       }
-      return true;
-    });
-    if (ok) {
-      serial_.sendImportResult(added, errors, g_importProfile);
-    } else {
+    }
+
+    if (!persisted) {
+      err = "Failed to persist database";
       serial_.sendError(err);
+    } else {
+      serial_.sendImportResult(added, errors, g_importProfile);
     }
     return;
   }
 
   if (strcmp(type, "enter_renewal_mode") == 0) {
+    if (maintenanceActive_()) {
+      serial_.sendError("Maintenance mode is active; disable it first");
+      return;
+    }
     if (!doc.containsKey("valid_days")) {
       serial_.sendError("Missing 'valid_days'");
       return;
@@ -874,25 +1293,34 @@ void SystemController::handleSerialMessage_(JsonDocument& doc) {
     scanModeActive_ = false;
     enterState_(SystemState::SCAN_MODE);
     display_.showRenewingTag();
+    led_.showRenewal();
     serial_.sendOk();
     return;
   }
 
   if (strcmp(type, "exit_renewal_mode") == 0) {
     renewalActive_ = false;
-    enterState_(SystemState::IDLE);
-    display_.showIdle();
+    if (!maintenanceActive_()) {
+      enterState_(SystemState::IDLE);
+      display_.showIdle(homeStatus_());
+      if (bootReady_) led_.showIdle(); else led_.showAttention();
+    }
     serial_.sendOk();
     return;
   }
 
   if (strcmp(type, "enter_scan_mode") == 0) {
+    if (maintenanceActive_()) {
+      serial_.sendError("Maintenance mode is active; disable it first");
+      return;
+    }
     if (!renewalActive_) {
       scanModeActive_ = true;
       // Optional (firmware >= 1.2): keep scanning after each card. Older
       // CLIs omit the key and get the original one-card behaviour.
       scanContinuous_ = doc["continuous"] | false;
       display_.showScanMode();
+      led_.showScan();
     }
     enterState_(SystemState::SCAN_MODE);
     serial_.sendOk();
@@ -902,8 +1330,11 @@ void SystemController::handleSerialMessage_(JsonDocument& doc) {
   if (strcmp(type, "exit_scan_mode") == 0) {
     scanModeActive_ = false;
     scanContinuous_ = false;
-    enterState_(SystemState::IDLE);
-    display_.showIdle();
+    if (!maintenanceActive_()) {
+      enterState_(SystemState::IDLE);
+      display_.showIdle(homeStatus_());
+      if (bootReady_) led_.showIdle(); else led_.showAttention();
+    }
     serial_.sendOk();
     return;
   }
@@ -916,17 +1347,35 @@ void SystemController::handleSerialMessage_(JsonDocument& doc) {
     String ssid = String((const char*)doc["ssid"]);
     String password = String((const char*)doc["password"]);
 
-    SystemState previous = state_;
-    state_ = SystemState::DB_BUSY; // reuses the "block idle/scan screen" state
-    display_.showWifiConnecting();
+    const SystemState previous = state_;
+    const bool overlay =
+        !maintenanceActive_() &&
+        (previous == SystemState::IDLE || previous == SystemState::SCAN_MODE);
+
+    if (overlay) {
+      state_ = SystemState::DB_BUSY;
+      display_.showWifiConnecting();
+      led_.showWifiConnecting();
+    }
 
     bool connected = network_.configure(ssid, password);
 
-    display_.showWifiResult(connected);
-    delay(1000); // brief, bounded -- lets the operator read the result
-
-    state_ = previous;
-    restoreIdleOrScanScreen_();
+    if (overlay) {
+      display_.showWifiResult(connected);
+      led_.showWifiResult(connected);
+      delay(1000); // brief, bounded -- lets the operator read the result
+      state_ = previous;
+      if (previous == SystemState::SCAN_MODE && renewalActive_) {
+        display_.showRenewingTag();
+        led_.showRenewal();
+      } else if (previous == SystemState::SCAN_MODE) {
+        display_.showScanMode();
+        led_.showScan();
+      } else {
+        display_.showIdle(homeStatus_());
+        if (bootReady_) led_.showIdle(); else led_.showAttention();
+      }
+    }
 
     serial_.sendWifiResult(connected,
       connected ? "Wi-Fi connected and time synced" : "Failed to connect with the given credentials");
@@ -942,14 +1391,32 @@ void SystemController::handleSerialMessage_(JsonDocument& doc) {
     int daylightOffsetSec = doc.containsKey("daylight_offset_sec")
         ? doc["daylight_offset_sec"].as<int>() : 0;
 
-    SystemState previous = state_;
-    state_ = SystemState::DB_BUSY;
-    display_.showWifiConnecting(); // reused busy screen, close enough for a brief op
+    const SystemState previous = state_;
+    const bool overlay =
+        !maintenanceActive_() &&
+        (previous == SystemState::IDLE || previous == SystemState::SCAN_MODE);
+
+    if (overlay) {
+      state_ = SystemState::DB_BUSY;
+      display_.showWifiConnecting(); // reused busy screen, close enough for a brief op
+      led_.showWifiConnecting();
+    }
 
     bool applied = network_.setTimezone(gmtOffsetSec, daylightOffsetSec);
 
-    state_ = previous;
-    restoreIdleOrScanScreen_();
+    if (overlay) {
+      state_ = previous;
+      if (previous == SystemState::SCAN_MODE && renewalActive_) {
+        display_.showRenewingTag();
+        led_.showRenewal();
+      } else if (previous == SystemState::SCAN_MODE) {
+        display_.showScanMode();
+        led_.showScan();
+      } else {
+        display_.showIdle(homeStatus_());
+        if (bootReady_) led_.showIdle(); else led_.showAttention();
+      }
+    }
 
     serial_.sendTimezoneResult(applied, network_.gmtOffsetSec(), network_.daylightOffsetSec(),
       applied ? "Timezone applied and persisted"
@@ -962,13 +1429,47 @@ void SystemController::handleSerialMessage_(JsonDocument& doc) {
 
 void SystemController::abortImport_() {
   if (!db_.isImportMode()) return;
+
+  const SystemState returnState = importReturnState_;
+  const bool hadOverlay = importOverlayActive_;
+
   db_.setImportMode(false);
   db_.load();  // discard unsaved changes and reload from flash
   network_.setImportActive(false);
-  restoreIdleOrScanScreen_();
+  importOverlayActive_ = false;
+
+  if (maintenanceActive_()) {
+    enterState_(SystemState::IDLE);
+    showMaintenanceScreen_();
+  } else if (hadOverlay) {
+    state_ = returnState;
+    if (returnState == SystemState::SCAN_MODE && renewalActive_) {
+      display_.showRenewingTag();
+      led_.showRenewal();
+    } else if (returnState == SystemState::SCAN_MODE) {
+      display_.showScanMode();
+      led_.showScan();
+    } else {
+      display_.showIdle(homeStatus_());
+      if (bootReady_) led_.showIdle(); else led_.showAttention();
+    }
+  } else if (state_ == SystemState::IDLE) {
+    display_.showIdle(homeStatus_());
+    if (bootReady_) led_.showIdle(); else led_.showAttention();
+  } else if (state_ == SystemState::SCAN_MODE) {
+    if (renewalActive_) {
+      display_.showRenewingTag();
+      led_.showRenewal();
+    } else {
+      display_.showScanMode();
+      led_.showScan();
+    }
+  }
 }
 
 void SystemController::handleSerialConnectionChange_() {
+  if (maintenanceActive_()) return;
+
   bool connected = (bool)Serial;
 
   if (connected != serialWasConnected_) {

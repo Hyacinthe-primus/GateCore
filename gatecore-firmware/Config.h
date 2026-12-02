@@ -10,18 +10,26 @@
 
 #include <Arduino.h>
 
-// Using ESP32-S3's default FSPI pins.
-#define PN532_SCK   12
-#define PN532_MISO  13
-#define PN532_MOSI  11
-#define PN532_SS    10
+// PN532 on its own SPI bus. The display and touch panel use SPI3 below.
+#define PN532_SCK   4
+#define PN532_MISO  5
+#define PN532_MOSI  15
+#define PN532_SS    16
 
-// I2C (16x2 LCD)
-#define LCD_SDA     8
-#define LCD_SCL     9
-#define LCD_I2C_ADDR 0x27      // Common default; 0x3F is the other common one.
-#define LCD_COLS    16
-#define LCD_ROWS    2
+// ST7789 320x240 landscape + XPT2046 touch panel.
+#define TFT_SCK     12
+#define TFT_MOSI    11
+#define TFT_MISO    13
+#define TFT_CS      10
+#define TFT_DC      9
+#define TFT_RST     8
+#define TFT_BL      7
+#define TOUCH_CS    14
+#define TOUCH_IRQ   -1
+#define TFT_ROTATION 1
+
+#define TFT_W       320
+#define TFT_H       240
 
 // Filesystem
 // USERS_DB_PATH: binary DB (see DatabaseManager.h). Legacy JSON is
@@ -32,6 +40,7 @@
 
 // Timing (all non-blocking, millis()-based)
 #define BOOT_SCREEN_MIN_MS     2500
+#define BOOT_READY_HOLD_MS      800
 #define RESULT_DISPLAY_MS      2000
 #define UID_DISPLAY_MS         2000
 #define CARD_COOLDOWN_MS       2500
@@ -58,6 +67,13 @@
 
 // Buzzer (passive, driven via ledc/tone -- never a delay()-blocking tone)
 #define BUZZER_PIN   6
+
+// Onboard ESP32-S3 RGB LED. The generic esp32s3 variant uses GPIO 48 and
+// defines RGB_BUILTIN; override RGB_LED_PIN for a board with a different LED.
+#ifndef RGB_BUILTIN
+#define RGB_BUILTIN 48
+#endif
+#define RGB_LED_PIN RGB_BUILTIN
 
 // Anti-brute-force: consecutive denied badges → lockout.
 // Serial/CLI still works during lockout.

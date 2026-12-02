@@ -24,7 +24,7 @@ public:
   // Reported by the "status" command.
   // Bump firmware on releases; bump protocol only for wire-format changes.
   // Control traffic uses JSON; bulk import/export uses raw binary.
-  static constexpr const char* kFirmwareVersion = "1.2.0";
+  static constexpr const char* kFirmwareVersion = "1.3.0";
   static constexpr const char* kProtocolVersion = "hybrid-json-ctrl+bin-bulk/v1";
 
   void begin(SerialMessageHandler handler);
@@ -40,8 +40,12 @@ public:
   void sendWifiResult(bool connected, const String& message);
   void sendNtpSyncResult(bool synced, const String& message);
   void sendUserList(class DatabaseManager& db);
-  void sendStatus(class DatabaseManager& db);
+  void sendStatus(class DatabaseManager& db, bool maintenance);
   void sendNetStatus(class WifiTimeManager& net);
+  void sendMaintenanceStatus(bool maintenance, bool readerReady,
+                             bool rfidPolling);
+  void sendMaintenanceResult(bool maintenance, bool readerReady,
+                             const String& message);
 
   // Import profiling is included in the response.
   void sendImportResult(size_t added, size_t errors,

@@ -50,6 +50,14 @@ void BuzzerManager::playDenied() {
   startSequence_(kDeniedSeq_, kDeniedLen_);
 }
 
+void BuzzerManager::stop() {
+  noTone(BUZZER_PIN);
+  playing_ = false;
+  seq_ = nullptr;
+  seqLen_ = 0;
+  index_ = 0;
+}
+
 void BuzzerManager::update() {
   if (!playing_) return;
 

@@ -48,7 +48,7 @@ jobs:
           arduino-cli config add board_manager.additional_urls "$ESP32_INDEX_URL"
           arduino-cli core update-index
           arduino-cli core install esp32:esp32
-          arduino-cli lib install "Adafruit PN532" "LiquidCrystal I2C" "ArduinoJson@7.2.1"
+          arduino-cli lib install "Adafruit PN532" "LovyanGFX@1.2.26" "ArduinoJson@7.2.1"
 
       - name: Compile
         run: arduino-cli compile --fqbn "$FQBN" --warnings default --output-dir "$RUNNER_TEMP/out" gatecore-firmware/gatecore-firmware.ino

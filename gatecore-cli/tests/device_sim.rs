@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use gatecore_cli::cli::{BackupFormat, Command};
+use gatecore_cli::cli::{BackupFormat, Command, MaintenanceAction};
 use gatecore_cli::commands::{self, Ctx};
 use gatecore_cli::convert::{self, RECORD_SIZE, UID_ENTRY_SIZE};
 use gatecore_cli::database::{parse_date, Uid, UserEntry, Validity};
@@ -46,6 +46,7 @@ struct Knobs {
 struct Sim {
     users: BTreeMap<Uid, UserEntry>,
     import_snapshot: Option<BTreeMap<Uid, UserEntry>>,
+    maintenance: bool,
     rx_mode: Rx,
     line: Vec<u8>,
     tx: VecDeque<u8>,
@@ -63,6 +64,7 @@ impl Sim {
         Arc::new(Mutex::new(Sim {
             users: BTreeMap::new(),
             import_snapshot: None,
+            maintenance: false,
             rx_mode: Rx::Line,
             line: Vec::new(),
             tx: VecDeque::new(),
@@ -133,8 +135,28 @@ impl Sim {
             "status" => {
                 let crc = self.crc();
                 self.reply(json!({"status":"ok","type":"status","firmware_version":"sim","protocol_version":"sim/v1",
+                    "operating_mode": if self.maintenance {"MAINTENANCE"} else {"NORMAL"},
+                    "maintenance": self.maintenance,
                     "db_path":"/users.bin","fs_total_bytes":1000000,"fs_used_bytes":1000,"fs_free_bytes":999000,
                     "user_count": self.users.len(), "db_crc32": crc}));
+            }
+            "maintenance_enable" => {
+                self.maintenance = true;
+                self.reply(json!({"status":"ok","type":"maintenance_result","maintenance":true,
+                    "operating_mode":"MAINTENANCE","reader_ready":true,
+                    "message":"Maintenance mode enabled; RFID polling suspended"}));
+            }
+            "maintenance_disable" => {
+                self.maintenance = false;
+                self.reply(json!({"status":"ok","type":"maintenance_result","maintenance":false,
+                    "operating_mode":"NORMAL","reader_ready":true,
+                    "message":"Maintenance mode disabled; RFID polling resumed"}));
+            }
+            "maintenance_status" => {
+                self.reply(json!({"status":"ok","type":"maintenance_status",
+                    "maintenance":self.maintenance,
+                    "operating_mode": if self.maintenance {"MAINTENANCE"} else {"NORMAL"},
+                    "reader_ready":true,"rfid_polling":!self.maintenance}));
             }
             "list" | "find_name" => {
                 let q = v["query"].as_str().unwrap_or("").to_lowercase();
@@ -583,6 +605,26 @@ fn non_json_noise_is_skipped_not_retried() {
     run(&mut dev, Command::List).unwrap();
     // Exactly one 'status' and one 'list' reached the device: no resends.
     assert_eq!(sim.lock().unwrap().knobs.log, ["status", "list"]);
+}
+
+#[test]
+fn maintenance_commands_toggle_and_preserve_users() {
+    let (sim, mut dev) = setup();
+    seed(&sim, &[user("04A1B2C3", "Alice", None, None)]);
+
+    run(&mut dev, Command::Maintenance { action: MaintenanceAction::Enable }).unwrap();
+    assert!(sim.lock().unwrap().maintenance);
+    run(&mut dev, Command::Maintenance { action: MaintenanceAction::Enable }).unwrap();
+    assert!(sim.lock().unwrap().maintenance, "enable must be idempotent");
+
+    run(&mut dev, Command::Maintenance { action: MaintenanceAction::Status }).unwrap();
+    assert_eq!(sim.lock().unwrap().users.len(), 1, "maintenance must not touch the DB");
+
+    run(&mut dev, Command::Maintenance { action: MaintenanceAction::Disable }).unwrap();
+    assert!(!sim.lock().unwrap().maintenance);
+    run(&mut dev, Command::Maintenance { action: MaintenanceAction::Disable }).unwrap();
+    assert!(!sim.lock().unwrap().maintenance, "disable must be idempotent");
+    assert_eq!(sim.lock().unwrap().users.len(), 1);
 }
 
 #[test]

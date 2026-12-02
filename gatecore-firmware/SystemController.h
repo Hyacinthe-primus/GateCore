@@ -12,10 +12,19 @@
 #include "SerialProtocol.h"
 #include "NetworkManager.h"
 #include "BuzzerManager.h"
+#include "StatusLed.h"
+
+// Persisted access-control mode. SystemState below is the transient UI state
+// and is only advanced while OperatingMode is NORMAL.
+enum class OperatingMode : uint8_t {
+  NORMAL,
+  MAINTENANCE
+};
 
 enum class SystemState {
   BOOT,
   IDLE,
+  INFO,
   SCAN_MODE,
   RESULT_DISPLAY,
   UID_DISPLAY,       // follows RESULT_DISPLAY
@@ -35,7 +44,9 @@ private:
   SerialProtocol serial_;
   WifiTimeManager network_;
   BuzzerManager buzzer_;
+  StatusLed led_;
 
+  OperatingMode operatingMode_ = OperatingMode::NORMAL;
   SystemState state_ = SystemState::BOOT;
   uint32_t stateEnteredMs_ = 0;
 
@@ -49,9 +60,19 @@ private:
   bool renewalActive_ = false;
   double renewalValidDays_ = 0.0;
 
+  bool dbReady_ = false;
+  bool readerReady_ = false;
+  bool bootReady_ = false;
+  bool infoRefreshPending_ = false;
+  bool infoPagePending_ = false;
+  DisplayManager::InfoPage pendingInfoPage_ = DisplayManager::InfoPage::Overview;
+
+  SystemState importReturnState_ = SystemState::IDLE;
+  bool importOverlayActive_ = false;
+
   // Anti-brute-force lockout state (see Config.h).
   int consecutiveDenials_ = 0;
-  int32_t lockoutLastShownSec_ = -1;  // LCD refresh throttle
+  int32_t lockoutLastShownSec_ = -1;  // display refresh throttle
 
   // Serial connection tracking (USB CDC reflects host DTR)
   bool serialWasConnected_ = false;
@@ -70,19 +91,50 @@ private:
   // Pauses RFID, shows "DATABASE UPDATING", runs the operation, then
   // restores the previous screen.
   template <typename Fn>
-  bool withDbBusyScreen_(Fn&& operation) {
-    SystemState previous = state_;
-    state_ = SystemState::DB_BUSY;
-    display_.showDatabaseUpdating();
+  bool withDbBusyScreen_(Fn&& operation, bool saving = false) {
+    const SystemState previous = state_;
+    const bool showOverlay =
+        !maintenanceActive_() &&
+        (previous == SystemState::IDLE || previous == SystemState::SCAN_MODE);
 
-    bool result = operation();
+    if (showOverlay) {
+      state_ = SystemState::DB_BUSY;
+      if (saving) {
+        display_.showSavingDatabase();
+      } else {
+        display_.showDatabaseUpdating();
+      }
+      led_.showBusy();
+    }
 
-    state_ = previous;
-    restoreIdleOrScanScreen_();
+    const bool result = operation();
+
+    // Restore only the screen we replaced. INFO, results and lockout keep
+    // their own state and are never overwritten by a background DB operation.
+    if (showOverlay && state_ == SystemState::DB_BUSY) {
+      state_ = previous;
+      if (previous == SystemState::SCAN_MODE && renewalActive_) {
+        display_.showRenewingTag();
+        led_.showRenewal();
+      } else if (previous == SystemState::SCAN_MODE) {
+        display_.showScanMode();
+        led_.showScan();
+      } else {
+        display_.showIdle(homeStatus_());
+        led_.showIdle();
+      }
+    }
     return result;
   }
 
+  DisplayManager::HomeStatus homeStatus_() const;
+  DisplayManager::InfoData buildInfo_() const;
   void restoreIdleOrScanScreen_();
+
+  bool maintenanceActive_() const {
+    return operatingMode_ == OperatingMode::MAINTENANCE;
+  }
+  void showMaintenanceScreen_();
 
   // Discards an unfinished import (import mode, RAM-only changes) and
   // reloads the last persisted database. Safe to call when not importing.

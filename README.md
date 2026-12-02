@@ -10,15 +10,17 @@
 
 A standalone access controller built around an ESP32-S3 and a PN532
 reader. The board keeps its own user database on LittleFS, checks badge expiry
-against an NTP-synced clock, and runs without a computer attached. The LCD and
-passive buzzer provide the local feedback; admin badges never expire.
+against an NTP-synced clock, and runs without a computer attached. The 320x240
+TFT touchscreen, onboard RGB status LED and passive buzzer provide local
+feedback; admin badges never expire. A persisted maintenance mode can suspend
+RFID polling and access control from the CLI for service work.
 
 `gatecore-cli` is the host-side tool. It is a single Rust binary for Windows, Linux
 and macOS, and works either as one-shot commands for scripts or as an
 interactive shell. Imports and syncs use a raw binary transfer rather than
 sending one JSON message per user.
 
-Current versions: gatecore-firmware **1.2.0**, `gatecore-cli` **2.0.1**.
+Current versions: gatecore-firmware **1.3.0**, `gatecore-cli` **2.1.0**.
 
 ## Repository layout
 
@@ -81,6 +83,7 @@ gatecore-cli --port /dev/ttyUSB0 status
 ```bash
 gatecore-cli                                  # no subcommand: interactive shell
 gatecore-cli status
+gatecore-cli maintenance status                # NORMAL or MAINTENANCE
 gatecore-cli add --uid 04A1B2C3 --name "Alice Martin" --valid-days 365
 gatecore-cli add --uid 5AF73581 --name "Admin"          # no --valid-days: admin badge
 gatecore-cli import users.csv --dry-run                 # validate without a device
@@ -114,8 +117,8 @@ history and the reasoning behind the current design.
 
 ## Flash the firmware
 
-Install the ESP32 board package (3.x), `Adafruit PN532`, `LiquidCrystal I2C`
-and `ArduinoJson` 7.x from the Arduino IDE Library Manager.
+Install the ESP32 board package (3.x), `Adafruit PN532`, `LovyanGFX` and
+`ArduinoJson` 7.x from the Arduino IDE Library Manager.
 
 With the Arduino IDE:
 
